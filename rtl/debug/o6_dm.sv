@@ -167,9 +167,11 @@ module o6_dm
     logic        tr, wr, pe;
     logic [15:0] rn;
     logic [2:0]  f3;
+    logic [11:0] sv;
     cm = dmi_wdata_i;
     sz = cm[22:20]; pe = cm[18]; tr = cm[17]; wr = cm[16]; rn = cm[15:0];
     f3 = (sz == 3'd3) ? 3'b011 : 3'b010;
+    sv = (rn[11:0] == CSR_DSCRATCH1) ? CSR_DSCRATCH0 : CSR_DSCRATCH1;
     for (int i = 0; i < 10; i++) c_prog[i] = NOP;
     c_ok = (cm[31:24] == 8'd0) && !cm[19] /*postincrement*/ && (!tr || sz == 3'd2 || sz == 3'd3);
     if (tr && c_ok) begin
@@ -180,16 +182,17 @@ module o6_dm
         // FPR (mstatus.FS 为 0 时会异常 -> cmderr = exception)
         c_prog[0] = wr ? i_load(rn[4:0], f3, A_DATA, 1'b1) : i_store(rn[4:0], f3, A_DATA, 1'b1);
       end else if (rn[15:12] == 4'h0) begin
-        // CSR：用 s0 中转，原值暂存 dscratch1
-        c_prog[0] = i_csrrw(5'd0, CSR_DSCRATCH1, 5'd8);
-        if (wr) begin
-          c_prog[1] = i_load(5'd8, f3, A_DATA, 1'b0);
-          c_prog[2] = i_csrrw(5'd0, rn[11:0], 5'd8);
+        // CSR：用 s0 中转，原值暂存 dscratch1 (访问 dscratch1 时用 dscratch0)
+        // 异常只能发生在 s0 改动之前，否则程序的 s0 就丢了：写之前先读一次；只读 CSR 直接写，必然异常
+        if (wr && rn[11:10] == 2'b11) begin
+          c_prog[0] = i_csrrw(5'd0, rn[11:0], 5'd8);
         end else begin
+          c_prog[0] = i_csrrw(5'd0, sv, 5'd8);
           c_prog[1] = i_csrrs(5'd8, rn[11:0], 5'd0);
-          c_prog[2] = i_store(5'd8, f3, A_DATA, 1'b0);
+          c_prog[2] = wr ? i_load(5'd8, f3, A_DATA, 1'b0) : i_store(5'd8, f3, A_DATA, 1'b0);
+          if (wr) c_prog[3] = i_csrrw(5'd0, rn[11:0], 5'd8);
+          c_prog[4] = i_csrrs(5'd8, sv, 5'd0);
         end
-        c_prog[3] = i_csrrs(5'd8, CSR_DSCRATCH1, 5'd0);
       end else begin
         c_ok = 1'b0;
       end

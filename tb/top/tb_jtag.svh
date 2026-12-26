@@ -99,7 +99,7 @@ task automatic wait_halted(output bit ok);
 endtask
 
 initial if ($test$plusargs("dbgtest")) begin
-  logic [63:0] o, a0, a0b, dpc0, dpc1, dcsr;
+  logic [63:0] o, a0, a0b, dpc0, dpc1, dcsr, s0;
   logic [31:0] v;
   logic [2:0]  e;
   bit          ok, flg;
@@ -177,6 +177,14 @@ initial if ($test$plusargs("dbgtest")) begin
   reg_rd(16'h0fff, o, e);
   dbg_check(e == 3'd3, $sformatf("非法 CSR 读 cmderr = %0d (期望 3)", e));
   dmi_w(7'h16, 32'h0000_0700);
+
+  // 写只读 CSR -> cmderr = 3，程序的 s0 不能变
+  reg_rd(16'h1008, s0, e);
+  reg_wr(16'h0f11, 64'h2222_3333_4444_5555, e);       // mvendorid
+  dmi_w(7'h16, 32'h0000_0700);
+  dbg_check(e == 3'd3, $sformatf("写只读 CSR cmderr = %0d (期望 3)", e));
+  reg_rd(16'h1008, o, e);
+  dbg_check(o == s0, $sformatf("写只读 CSR 失败后 s0：%h -> %h", s0, o));
 
   // 单步：dcsr.step = 1，resume -> 一条后再停
   reg_rd(16'h07b0, dcsr, e);
