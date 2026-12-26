@@ -102,6 +102,7 @@ initial if ($test$plusargs("dbgtest")) begin
   logic [63:0] o, a0, a0b, dpc0, dpc1, dcsr, s0;
   logic [31:0] v;
   logic [2:0]  e;
+  logic [1:0]  st;
   bit          ok, flg;
   int          nbad, nflg;
   void'($value$plusargs("tckhalf=%d", TCK_HALF));
@@ -118,6 +119,18 @@ initial if ($test$plusargs("dbgtest")) begin
   dbg_check(v[3:0] == 4'd2 && v[11] && !v[9], $sformatf("dmstatus = %08h (0.13，运行中)", v));
   dmi_r(7'h16, v);
   dbg_check(v[28:24] == 5'd8 && v[3:0] == 4'd2, $sformatf("abstractcs = %08h (progbuf 8, data 2)", v));
+
+  // 报忙 (op = 3) 的那次 DMI 访问不能执行：两次写 data0 之间不经过 Run-Test/Idle
+  for (int k = 0; k < 2; k++) begin
+    o = {23'b0, 7'h04, k ? 32'h5555_5555 : 32'h4444_4444, 2'd2};
+    jtag_clk(1, 0, ok); jtag_clk(0, 0, ok); jtag_clk(0, 0, ok);         // Select-DR, Capture-DR, Shift-DR
+    for (int i = 0; i < 41; i++) begin jtag_clk(i == 40, o[i], ok); if (i < 2) st[i] = ok; end
+    jtag_clk(1, 0, ok);                                                  // Update-DR
+  end
+  jtag_clk(0, 0, ok);
+  jtag_ir(5'h10); jtag_dr(32, 64'h1_0000, o);                            // dtmcs.dmireset
+  dmi_r(7'h04, v);
+  dbg_check(v == (st == 2'd3 ? 32'h4444_4444 : 32'h5555_5555), $sformatf("第二次写 data0 时 op = %0d，之后 data0 = %h", st, v));
 
   // 停机
   dmi_w(7'h10, 32'h8000_0001);
