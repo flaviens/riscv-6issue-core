@@ -217,6 +217,10 @@ module o6_dm
       if (dmi_req_i) dmi_rdata_o <= rd_dmi;
       if (hart_unavail_i) havereset <= 1'b1;
 
+      // ---- 命令执行期间读 data / progbuf：cmderr = 1 (写在下面)
+      if (dmi_req_i && dmi_op_i == 2'd1 && busy && cmderr == 3'd0 &&
+          (dmi_addr_i == 7'h04 || dmi_addr_i == 7'h05 || (dmi_addr_i >= 7'h20 && dmi_addr_i < 7'h20 + 7'(NPB))))
+        cmderr <= 3'd1;
       // ---- DMI 写
       if (dmi_req_i && dmi_op_i == 2'd2) begin
         unique case (dmi_addr_i)
@@ -239,7 +243,8 @@ module o6_dm
               end
             end
           end
-          7'h16: cmderr <= cmderr & ~dmi_wdata_i[10:8];                   // W1C
+          7'h16: if (busy && cmderr == 3'd0) cmderr <= 3'd1;
+                 else cmderr <= cmderr & ~dmi_wdata_i[10:8];              // W1C
           7'h17: if (dmactive) begin
             if (busy) begin
               if (cmderr == 3'd0) cmderr <= 3'd1;
@@ -270,7 +275,7 @@ module o6_dm
           A_HALTED: begin        // 0x100 HALTED (低 4 字节) / 0x104 GOING (高 4 字节)
             if (mem_wmask_i[3:0] != 4'h0) begin
               halted <= 1'b1;
-              busy   <= 1'b0;                                              // 回到停机循环 = 命令完成
+              if (busy && !flag_go) busy <= 1'b0;                          // 回到停机循环 = 命令完成；go 还没取走时命令还没开始
             end
             if (mem_wmask_i[7:4] != 4'h0) flag_go <= 1'b0;
           end

@@ -167,6 +167,27 @@ initial if ($test$plusargs("dbgtest")) begin
   reg_rd(16'h100a, o, e);
   dbg_check(e == 0 && o == 64'h1234_5678_9abc_def1, $sformatf("progbuf 执行后 a0 = %h", o));
 
+  // progbuf 执行得久：busy 要保持到命令结束。s2 减到 0 再写进 data0
+  reg_wr(16'h1012, 64'd2000, e);
+  dmi_w(7'h20, 32'hfff9_0913);                        // addi s2, s2, -1
+  dmi_w(7'h21, 32'hfe09_1ee3);                        // bnez s2, -4
+  dmi_w(7'h22, 32'h3d20_2023);                        // sw   s2, 0x3c0(zero)
+  dmi_w(7'h04, 32'hffff_ffff);
+  dmi_w(7'h17, (32'd1 << 18));
+  wait_abst(e);
+  dmi_r(7'h04, v);
+  dbg_check(e == 0 && v == 0, $sformatf("busy = 0 时 progbuf 已执行完：data0 = %h (期望 0)", v));
+  repeat (20000) @(posedge clk);                      // 没执行完时等它结束，不影响后面的检查
+
+  // 命令执行期间读 data0 -> cmderr = 1
+  reg_wr(16'h1012, 64'd2000, e);
+  dmi_w(7'h17, (32'd1 << 18));
+  dmi_r(7'h04, v);
+  wait_abst(e);
+  dbg_check(e == 3'd1, $sformatf("命令执行期间读 data0：cmderr = %0d (期望 1)", e));
+  dmi_w(7'h16, 32'h0000_0700);
+  repeat (20000) @(posedge clk);
+
   // 不支持的命令 -> cmderr = 2
   dmi_w(7'h17, 32'h0100_0000);
   dmi_r(7'h16, v);
