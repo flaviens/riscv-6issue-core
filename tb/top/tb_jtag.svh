@@ -232,6 +232,12 @@ initial if ($test$plusargs("dbgtest")) begin
   reg_rd(16'h100a, a0b, e);
   dbg_check(ok && a0b > a0, $sformatf("恢复后继续运行：a0 %h -> %h", a0, a0b));
 
+  // 锁定的 PMP 项盖住调试存储区 (0x000-0xFFF)：调试模式不受影响。锁定要到复位才解除，所以放在最后
+  reg_wr(16'h03b0, 64'h1ff, e);                       // pmpaddr0：NAPOT，4 KiB
+  reg_wr(16'h03a0, 64'h98, e);                        // pmpcfg0：L，NAPOT，无权限
+  reg_rd(16'h100a, o, e);
+  dbg_check(e == 0 && o == a0b, $sformatf("PMP 锁住 0x000-0xFFF 后读 a0 = %h，cmderr = %0d", o, e));
+
   if (dbg_err == 0) finish(1'b1, "调试模块自检");
   else              finish(1'b0, $sformatf("调试模块自检 %0d 项失败", dbg_err));
 end
