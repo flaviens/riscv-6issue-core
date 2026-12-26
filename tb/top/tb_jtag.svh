@@ -1,7 +1,7 @@
 // tb_jtag.svh - JTAG 驱动与调试模块自检 (tb_top 内 include，SoC 模式，+dbgtest +nocosim)
 // 被测程序：verif/dbg/dbg_loop.S (a0 不断加 1 并写到 counter)
 // 流程：IDCODE / DTMCS -> dmactive -> 停机 -> 抽象命令读写 GPR/CSR -> progbuf -> 单步 -> 恢复 -> 再停机
-localparam int TCK_HALF = 10;     // TCK 半周期 (ns)；核时钟 1 ns
+int TCK_HALF = 10;                // TCK 半周期 (ns)；核时钟 1 ns；+tckhalf=N 可改
 
 task automatic jtag_clk(input bit tms, input bit tdi, output bit tdo);
   jtag_tms = tms; jtag_tdi = tdi;
@@ -102,7 +102,9 @@ initial if ($test$plusargs("dbgtest")) begin
   logic [63:0] o, a0, a0b, dpc0, dpc1, dcsr;
   logic [31:0] v;
   logic [2:0]  e;
-  bit          ok;
+  bit          ok, flg;
+  int          nbad, nflg;
+  void'($value$plusargs("tckhalf=%d", TCK_HALF));
   wait (rst_n);
   repeat (2000) @(posedge clk);                       // 先让程序跑起来
   jtag_reset();
@@ -135,6 +137,21 @@ initial if ($test$plusargs("dbgtest")) begin
   reg_wr(16'h100a, 64'h1234_5678_9abc_def0, e);
   reg_rd(16'h100a, o, e);
   dbg_check(e == 0 && o == 64'h1234_5678_9abc_def0, $sformatf("写/读 a0 = %h", o));
+
+  // 命令连续发出 (不重选 IR，不停顿)：交替读 s2 / s3，每条命令都要读到自己的寄存器
+  reg_wr(16'h1012, 64'h1111_1111, e);
+  reg_wr(16'h1013, 64'h2222_2222, e);
+  jtag_ir(5'h11);
+  nbad = 0; nflg = 0;
+  for (int i = 0; i < 32; i++) begin
+    jtag_dr(41, {23'b0, 7'h17, 32'h0022_1012 + 32'(i & 1), 2'd2}, o);   // command：读 32 位
+    jtag_dr(41, {23'b0, 7'h16, 32'b0, 2'd1}, o);                        // 读 abstractcs
+    jtag_dr(41, {23'b0, 7'h04, 32'b0, 2'd1}, o);                        // 移出 abstractcs，读 data0
+    flg = |o[14:10];                                                    // busy / cmderr
+    jtag_dr(41, 64'b0, o);                                              // 移出 data0
+    if (o[33:2] != (i[0] ? 32'h2222_2222 : 32'h1111_1111)) begin nbad++; if (flg) nflg++; end
+  end
+  dbg_check(nbad == 0, $sformatf("连续读寄存器 32 次：读错 %0d 次 (其中 busy / cmderr 有提示 %0d 次)", nbad, nflg));
 
   // 读 misa、写 mscratch (CSR 通路)
   reg_rd(16'h0301, o, e);

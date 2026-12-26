@@ -61,7 +61,8 @@ module o6_dm
   //          andi s0, s0, 1; bnez s0, going
   //          lbu s0, 0x400(zero); andi s0, s0, 2; bnez s0, resume; j loop
   //  _exception: sw zero, 0x10C(zero); ebreak
-  //  going:  csrr s0, dscratch0; sw zero, 0x104(zero); jalr zero, 0x300(zero)
+  //  going:  csrrw s0, dscratch0, s0; sw zero, 0x104(zero); jalr zero, 0x300(zero)
+  //          写 CSR 会在提交后冲刷重取：bnez 猜中时抽象命令区在 command 写入之前就取了，不重取就执行上一条命令
   //  resume: csrr s0, mhartid; sw s0, 0x108(zero); csrr s0, dscratch0; dret
   localparam int NROM = 24;
   logic [31:0] rom [NROM];
@@ -82,7 +83,7 @@ module o6_dm
   assign rom[14] = 32'h00000013;   // 838 nop
   assign rom[15] = 32'h10002623;   // 83c sw    zero, 0x10c(zero)    (_exception)
   assign rom[16] = 32'h00100073;   // 840 ebreak
-  assign rom[17] = 32'h7b202473;   // 844 csrr  s0, dscratch0        (going)
+  assign rom[17] = 32'h7b241473;   // 844 csrrw s0, dscratch0, s0    (going)
   assign rom[18] = 32'h10002223;   // 848 sw    zero, 0x104(zero)
   assign rom[19] = 32'h30000067;   // 84c jalr  zero, 0x300(zero)
   assign rom[20] = 32'h00000013;   // 850 nop
