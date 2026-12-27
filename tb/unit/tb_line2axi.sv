@@ -5,6 +5,7 @@
 // 从机每个写随机选一种次序 (+order=N 固定一种)，AXI4 都允许：
 //   0 先地址  1 有 WVALID 才收地址  2 收完数据才收地址  3 地址与第一拍数据同拍  4 随机
 // 写到 B 握手时才生效，读在 AR 握手时取数：越过在途写的同一行读会读到旧数据。
+// 各主口的上游随机复位 (系统复位，1~31 拍)，从机和仲裁不复位：已接收的写要做完，复位前的读不再回响应。
 // 检查 (与实现无关)：
 //   C1 读回的行 == 读请求被接受时该行最后一次写的数据
 //   C2 AW / W 握手之前 VALID 不撤、内容不变；WLAST 在第 8 拍
@@ -15,7 +16,7 @@
 `default_nettype none
 module l2a_env
   import o6_pkg::*;
-#(parameter int NM = 2) (input wire clk, input wire rst_n, input int order, output int errs, output int n_wr, output int n_rd);
+#(parameter int NM = 2) (input wire clk, input wire rst_n, input int order, output int errs, output int n_wr, output int n_rd, output int n_cut);
   localparam int IDW = 4, NL = 8, NBT = CL_B / 16;     // 每个主口 NL 行，互不重叠
 
   logic               req_v [NM], req_rdy [NM], req_we [NM], rsp_v [NM], rsp_rdy [NM];
@@ -50,12 +51,14 @@ module l2a_env
     if (errs < 5) $display("错误 (NM=%0d) @%0d：%s", NM, cyc, s);
     errs++;
   endfunction
-  initial begin errs = 0; n_wr = 0; n_rd = 0; end
+  initial begin errs = 0; n_wr = 0; n_rd = 0; n_cut = 0; end
 
   //---------------- 上游：随机读写请求 + 参考模型
   for (genvar m = 0; m < NM; m++) begin : g_m
+    int  fl = 0;                     // 复位剩余拍数
+    wire flush = fl > 0;
     o6_line2axi #(.IDW(IDW)) dut (
-      .clk_i(clk), .rst_ni(rst_n),
+      .clk_i(clk), .rst_ni(rst_n), .flush_i(flush),
       .req_valid_i(req_v[m]), .req_ready_o(req_rdy[m]), .req_we_i(req_we[m]), .req_addr_i(req_a[m]), .req_data_i(req_d[m]),
       .req_id_i(req_id[m]), .resp_valid_o(rsp_v[m]), .resp_ready_i(rsp_rdy[m]), .resp_id_o(rsp_id[m]), .resp_data_o(rsp_d[m]),
       .m_awid(awid[m]), .m_awaddr(awaddr[m]), .m_awlen(awlen[m]), .m_awsize(awsize[m]), .m_awburst(awburst[m]),
@@ -74,7 +77,13 @@ module l2a_env
       for (int l = 0; l < NL; l++) ref_l[l] = init(m * NL + l);
     end
     always @(negedge clk) if (rst_n) begin
-      if (!req_v[m] && rnd()) begin
+      if (fl > 0) fl--;
+      else if ($urandom_range(199) == 0) begin
+        fl = 1 + $urandom_range(30);
+        if (awvalid[m] || wvalid[m]) n_cut++;          // 写还没发完
+      end
+      if (fl > 0) begin req_v[m] = 0; busy = '0; end
+      else if (!req_v[m] && rnd()) begin
         req_id[m] = 4'($urandom); req_we[m] = 1'($urandom);
         req_v[m]  = req_we[m] || !busy[req_id[m]];
         req_a[m]  = (PA_W-CL_O)'(m * NL + $urandom_range(NL - 1));
@@ -82,7 +91,7 @@ module l2a_env
       end
       rsp_rdy[m] = !(req_v[m] && req_we[m]) && rnd();   // 有写待发时拒收响应 (与 D$ / L2 相同)
     end
-    always @(posedge clk) if (rst_n) begin
+    always @(posedge clk) if (rst_n && !flush) begin
       if (rsp_v[m] && rsp_rdy[m]) begin
         if (!busy[rsp_id[m]]) bad("多余的响应");
         else if (rsp_d[m] !== exp_d[rsp_id[m]]) bad("读到旧数据");
@@ -194,16 +203,16 @@ endmodule
 module tb_line2axi;
   logic clk = 0, rst_n = 0;
   always #5 clk = ~clk;
-  int cycles = 200000, order = -1, e1, e2, w1, w2, r1, r2;
-  l2a_env #(.NM(1)) u1 (.clk, .rst_n, .order, .errs(e1), .n_wr(w1), .n_rd(r1));
-  l2a_env #(.NM(2)) u2 (.clk, .rst_n, .order, .errs(e2), .n_wr(w2), .n_rd(r2));
+  int cycles = 200000, order = -1, e1, e2, w1, w2, r1, r2, c1, c2;
+  l2a_env #(.NM(1)) u1 (.clk, .rst_n, .order, .errs(e1), .n_wr(w1), .n_rd(r1), .n_cut(c1));
+  l2a_env #(.NM(2)) u2 (.clk, .rst_n, .order, .errs(e2), .n_wr(w2), .n_rd(r2), .n_cut(c2));
   initial begin
     void'($value$plusargs("cycles=%d", cycles)); void'($value$plusargs("order=%d", order));
     repeat (5) @(posedge clk);
     rst_n = 1;
     for (int i = 0; i < cycles && (e1 == 0 || e2 == 0); i++) @(posedge clk);
-    if (e1 + e2 == 0 && w1 > 0 && w2 > 0 && r1 > 0 && r2 > 0)
-      $display("=== UNIT PASS ===  直连：写 %0d 读 %0d  经仲裁：写 %0d 读 %0d", w1, r1, w2, r2);
+    if (e1 + e2 == 0 && w1 > 0 && w2 > 0 && r1 > 0 && r2 > 0 && c1 > 0 && c2 > 0)
+      $display("=== UNIT PASS ===  直连：写 %0d 读 %0d 写中复位 %0d  经仲裁：写 %0d 读 %0d 写中复位 %0d", w1, r1, c1, w2, r2, c2);
     else
       $display("=== UNIT FAIL ===  错误 %0d (直连) %0d (经仲裁)", e1, e2);
     $finish;

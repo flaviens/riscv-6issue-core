@@ -8,6 +8,7 @@
 //     (L2 / D$ 写回牺牲行后又缺失同一行时，否则会读到旧数据)。
 // 防死锁：上游 (D$ / L2) 在有待发写回时会拒收响应，等写回被接受。所以只有读受 FIFO 容量约束，
 //     写请求只看写通道是否空闲。
+// 复位：本模块只受上电复位。系统复位 (flush_i) 时存储器还在等已开始的突发，所以写照常做完，在途的读收完作废。
 //==============================================================================
 `default_nettype none
 module o6_line2axi
@@ -19,6 +20,7 @@ module o6_line2axi
 ) (
   input  wire                 clk_i,
   input  wire                 rst_ni,
+  input  wire                 flush_i,       // 上游在复位中
 
   input  wire                 req_valid_i,
   output wire                 req_ready_o,
@@ -95,6 +97,7 @@ module o6_line2axi
   logic [RQW:0]    r_out;                 // 在途读数 (已接收、未进 FIFO)
   logic [CL_W-1:0]    r_buf;                 // 正在收的突发
   logic [BTW-1:0]  r_beat;
+  logic            r_drop;                // 在途的读是复位前的：数据作废，收完之前不接新读
   logic [IDW-1:0]  r_cur;
 
   // 响应 FIFO
@@ -106,7 +109,7 @@ module o6_line2axi
   wire rd_room = (r_out + fq_n) < (RQW+1)'(RQ);
   // 写也不越过还没发出 AR 的同一行读 (读在前，写在后，AR 后发会读到新数据)
   assign req_ready_o = req_we_i ? (!w_act && wt_n < (WQW+1)'(WQ) && !(ar_v && ar_addr == req_addr_i))
-                                : (!ar_v && rd_room && !r_conf);
+                                : (!ar_v && rd_room && !r_conf && !r_drop);
   wire take = req_valid_i && req_ready_o;
 
   assign m_awid    = '0;
@@ -133,6 +136,7 @@ module o6_line2axi
   assign resp_data_o  = fq_data[fq_h];
 
   wire rd_done = m_rvalid && m_rlast;
+  wire fq_push = rd_done && !r_drop;
   wire fq_pop  = resp_valid_o && resp_ready_i;
   wire w_fin   = w_act && (aw_done || m_awready) && (w_done || (m_wready && m_wlast));
   wire b_fin   = m_bvalid && m_bready;
@@ -140,7 +144,7 @@ module o6_line2axi
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
       w_act <= 1'b0; aw_done <= 1'b0; w_done <= 1'b0; w_beat <= '0; wt_h <= '0; wt_t <= '0; wt_n <= '0;
-      ar_v <= 1'b0; r_out <= '0; r_beat <= '0; fq_h <= '0; fq_t <= '0; fq_n <= '0;
+      ar_v <= 1'b0; r_out <= '0; r_beat <= '0; r_drop <= 1'b0; fq_h <= '0; fq_t <= '0; fq_n <= '0;
     end else begin
       // 写
       if (take && req_we_i) begin w_act <= 1'b1; aw_done <= 1'b0; w_done <= 1'b0; w_beat <= '0; end
@@ -157,9 +161,11 @@ module o6_line2axi
       else if (m_arvalid && m_arready) ar_v <= 1'b0;
       if (m_rvalid) r_beat <= m_rlast ? '0 : r_beat + 1'b1;
       r_out <= r_out + (take && !req_we_i) - rd_done;
-      if (rd_done) fq_t <= fq_t + 1'b1;
+      if (fq_push) fq_t <= fq_t + 1'b1;
       if (fq_pop)  fq_h <= fq_h + 1'b1;
-      fq_n <= fq_n + rd_done - fq_pop;
+      fq_n <= fq_n + fq_push - fq_pop;
+      if (flush_i) begin r_drop <= 1'b1; fq_h <= '0; fq_t <= '0; fq_n <= '0; end
+      else if (r_out == '0) r_drop <= 1'b0;
     end
   end
 
