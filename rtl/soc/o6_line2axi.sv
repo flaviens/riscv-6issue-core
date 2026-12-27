@@ -70,7 +70,7 @@ module o6_line2axi
   //--------------------------------------------------------------------------
   // 写通道：AW/W 一次一个 (发完 4 拍即可接下一个)，在途写的行地址表等 B
   //--------------------------------------------------------------------------
-  logic            w_act, aw_done;        // 正在发 AW/W
+  logic            w_act, aw_done, w_done;   // 正在发 AW/W；AW、W 各自发完没有
   logic [PA_W-1:CL_O] w_addr;
   logic [CL_W-1:0]    w_data;
   logic [BTW-1:0]  w_beat;
@@ -118,7 +118,7 @@ module o6_line2axi
   assign m_wdata   = w_data[128*w_beat +: 128];
   assign m_wstrb   = '1;
   assign m_wlast   = (w_beat == BTW'(NBT - 1));
-  assign m_wvalid  = w_act && aw_done;
+  assign m_wvalid  = w_act && !w_done;      // 不等 AWREADY：从机可以先等 WVALID 再接收地址
   assign m_bready  = 1'b1;
   assign m_arid    = IDW'(ar_id);
   assign m_araddr  = {ar_addr, CL_O'(0)};
@@ -134,22 +134,22 @@ module o6_line2axi
 
   wire rd_done = m_rvalid && m_rlast;
   wire fq_pop  = resp_valid_o && resp_ready_i;
-  wire w_fin   = m_wvalid && m_wready && m_wlast;
+  wire w_fin   = w_act && (aw_done || m_awready) && (w_done || (m_wready && m_wlast));
   wire b_fin   = m_bvalid && m_bready;
 
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
-      w_act <= 1'b0; aw_done <= 1'b0; w_beat <= '0; wt_h <= '0; wt_t <= '0; wt_n <= '0;
+      w_act <= 1'b0; aw_done <= 1'b0; w_done <= 1'b0; w_beat <= '0; wt_h <= '0; wt_t <= '0; wt_n <= '0;
       ar_v <= 1'b0; r_out <= '0; r_beat <= '0; fq_h <= '0; fq_t <= '0; fq_n <= '0;
     end else begin
       // 写
-      if (take && req_we_i) begin w_act <= 1'b1; aw_done <= 1'b0; w_beat <= '0; end
+      if (take && req_we_i) begin w_act <= 1'b1; aw_done <= 1'b0; w_done <= 1'b0; w_beat <= '0; end
       if (m_awvalid && m_awready) aw_done <= 1'b1;
       if (m_wvalid && m_wready) begin
         w_beat <= w_beat + 1'b1;
-        if (m_wlast) w_act <= 1'b0;
+        if (m_wlast) w_done <= 1'b1;
       end
-      if (w_fin) wt_t <= wt_t + 1'b1;
+      if (w_fin) begin w_act <= 1'b0; wt_t <= wt_t + 1'b1; end
       if (b_fin) wt_h <= wt_h + 1'b1;
       wt_n <= wt_n + w_fin - b_fin;
       // 读
