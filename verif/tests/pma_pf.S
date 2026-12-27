@@ -1,6 +1,8 @@
-# pma_pf.S - 预取不能去 PMA 不可访问的地址 (0x4000_0000 起没有设备)：读会一直送到 AXI，互连不应答时 MSHR 就占住不放
-#   M 态裸机：1) 陷入的 store；2) 只在错误路径上的 store；3) 循环里的 load，每次 +128 B，全部陷入 (训练步长预取)
-#   软件看不到预取，由 o6_lsu 的断言 "预取了不可访问的地址" 判 FAIL；软件只核对陷入次数 (1 + 8)
+# pma_pf.S - 预取与页表遍历不能读 PMA 不可访问的地址 (0x4000_0000 起没有设备)：读会一直送到 AXI，互连不应答时 MSHR 就占住不放
+#   M 态：1) 陷入的 store；2) 只在错误路径上的 store；3) 循环里的 load，每次 +128 B，全部陷入 (训练步长预取)；
+#         4) satp 根页表在 0x4000_3000，MPRV load (S 权限)：遍历报访问错误；
+#         5) 写 satp (冲刷 PTW) 与 LSU 接受 PTW 的读在同一拍：读还没回来，下一次遍历不能开始 (地址会变)
+#   软件看不到这些读，由 o6_lsu 的断言判 FAIL；软件只核对陷入次数 (1 + 8 + 1)
     .section .text.init
     .globl _start
 _start:
@@ -36,8 +38,44 @@ _start:
     addi  t3, t3, -1
     bnez  t3, 2b
     GAP
+    li    t0, -1                   # 4) 原因 5
+    csrw  pmpaddr0, t0
+    li    t0, 0x1f
+    csrw  pmpcfg0, t0
+    li    t0, (8 << 60) | 0x40003
+    csrw  satp, t0
+    sfence.vma
+    li    t1, 3 << 11
+    csrc  mstatus, t1
+    li    t1, (1 << 17) | (1 << 11)
+    csrs  mstatus, t1
+    ld    a0, 0(zero)
+    csrs  mstatus, t1              # 5) (4 的陷入把 MPP 清成 U) 写 satp 之后的 load 提前执行，用旧根页表；n 条 addi 把它逐拍后移
+    li    s4, (8 << 60) | 0x80100  #    旧根页表每轮一张没读过的 (读缺失)
+    la    s5, root
+    srli  s5, s5, 12
+    li    t0, 8 << 60
+    or    s5, s5, t0
+    .set  n, 0
+    .rept 16
+    csrw  satp, s4
+    addi  s4, s4, 1
+    la    a1, root - 8 * n
+    div   t2, s5, s5               # 1；写 satp 等它提交
+    addi  t2, t2, -1
+    add   a1, a1, t2
+    csrw  satp, s5
+    .rept n
+    addi  a1, a1, 8
+    .endr
+    ld    t3, 0(a1)
+    .set  n, n + 1
+    .endr
+    csrc  mstatus, t1
+    csrw  satp, zero
+    GAP
     li    t6, 1
-    li    t0, 9
+    li    t0, 10
     beq   s0, t0, 3f
     li    t6, 3
 3:  la    t5, tohost
@@ -59,3 +97,8 @@ tohost: .dword 0
     .align 6
     .globl fromhost
 fromhost: .dword 0
+
+    .data
+    .align 12
+root:                              # VA 0x8000_0000 起 1 GB，恒等映射
+    .dword 0, 0, (0x80000000 >> 2) | 0xcf

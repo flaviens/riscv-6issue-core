@@ -1738,6 +1738,17 @@ module o6_lsu
   always_ff @(posedge clk_i)
     if (rst_ni && (hst == H_IDLE) && !vm_own && !ptw_own && ptw_sel && !ptw_take)
       assert (!(hs.ok && !hs.is_amo)) else $error("lsu: ptw_sel 选择与原 ptw_take 写法不等价 (头可排空)");
+  // PTW 只能读可访问、可缓存的地址
+  always_ff @(posedge clk_i)
+    if (rst_ni && ptw_take)
+      assert (pma({{(64-PA_W){1'b0}}, ptw_mem_addr_i}, 1'b0) == 2'b10) else $error("lsu: PTW 读不可访问的地址 %h", ptw_mem_addr_i);
+  // PTW 占口期间地址不变 (dc_st_paddr_o 直接用它)
+  logic [PA_W-1:0] ptw_a_q;
+  always_ff @(posedge clk_i) begin
+    ptw_a_q <= ptw_mem_addr_i;
+    if (rst_ni && ptw_own)
+      assert (ptw_mem_addr_i == ptw_a_q) else $error("lsu: PTW 占口期间地址变了 %h -> %h", ptw_a_q, ptw_mem_addr_i);
+  end
 `endif
 
   always_ff @(posedge clk_i or negedge rst_ni) begin
