@@ -9,6 +9,7 @@
 //   C1 读回的行 == 读请求被接受时该行最后一次写的数据
 //   C2 AW / W 握手之前 VALID 不撤、内容不变；WLAST 在第 8 拍
 //   C3 1000 拍内有进展 (不卡死)
+//   C4 AR 握手之前 VALID 不撤、地址不变
 //   +cycles=N (默认 200000)  +order=N  +ntb_random_seed=S
 //==============================================================================
 `default_nettype none
@@ -129,8 +130,8 @@ module l2a_env
   rd_t             r_q [$], r_cur;
   logic [CL_W-1:0] w_buf;
   int              w_beat = 0, r_beat = 0, owe = 0, ord = 0;   // owe = 已收地址的写 - 已收完数据的写
-  logic            aw_w = 0, w_w = 0;       // 上一拍 VALID && !READY
-  logic [PA_W-1:0] aw_p;
+  logic            aw_w = 0, w_w = 0, ar_w = 0;   // 上一拍 VALID && !READY
+  logic [PA_W-1:0] aw_p, ar_p;
   logic [128:0]    w_p;
   initial for (int l = 0; l < NM * NL; l++) mem[l] = init(l);
   assign d_rid   = r_cur.id;
@@ -155,7 +156,9 @@ module l2a_env
     awf = d_awvalid && d_awready; wf = d_wvalid && d_wready;
     if (aw_w && !(d_awvalid && d_awaddr == aw_p)) bad("AW 在握手之前变了");
     if (w_w && !(d_wvalid && {d_wlast, d_wdata} == w_p)) bad("W 在握手之前变了");
+    if (ar_w && !(d_arvalid && d_araddr == ar_p)) bad("AR 在握手之前变了");
     aw_w = d_awvalid && !awf; aw_p = d_awaddr;
+    ar_w = d_arvalid && !d_arready; ar_p = d_araddr;
     w_w  = d_wvalid && !wf;   w_p = {d_wlast, d_wdata};
     if (awf) begin
       if (d_awlen != 8'(NBT - 1) || d_awsize != 3'd4 || d_awburst != 2'b01) bad("AW 属性不对");

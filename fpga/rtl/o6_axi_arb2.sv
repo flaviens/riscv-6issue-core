@@ -3,7 +3,7 @@
 //
 // 读、写通道各自独立仲裁，按事务加锁：
 //   写：AW 给出时锁定主口，直到 B 握手释放 (从机同时只接一个写事务)
-//   读：AR 握手时锁定主口，直到 RLAST 握手释放
+//   读：AR 给出时锁定主口，直到 RLAST 握手释放
 // 优先级轮转 (上次赢家让位)。ID 原样透传，响应按锁定的主口回送，不改 ID。
 // 只适用于同一时刻每个方向只有一个在途事务的从机 (o6_axi_ram 就是这样)。
 //==============================================================================
@@ -116,6 +116,7 @@ module o6_axi_arb2 #(
 
   //---------------- 读通道
   logic r_lock, r_own, r_last, r_sel;
+  logic r_ar_done;                 // 在途事务的 AR 已握手
   always_comb begin
     if (r_lock)                                   r_sel = r_own;
     else if (s_arvalid[0] && s_arvalid[1])        r_sel = !r_last;
@@ -126,10 +127,10 @@ module o6_axi_arb2 #(
   assign m_arlen   = s_arlen[r_sel];
   assign m_arsize  = s_arsize[r_sel];
   assign m_arburst = s_arburst[r_sel];
-  assign m_arvalid = !r_lock && s_arvalid[r_sel];
+  assign m_arvalid = !r_ar_done && s_arvalid[r_sel];   // 给出后不再换主口，直到握手
   assign m_rready  = r_lock && s_rready[r_own];
   for (genvar i = 0; i < 2; i++) begin : g_rresp
-    assign s_arready[i] = !r_lock && (r_sel == 1'(i)) && m_arready;
+    assign s_arready[i] = !r_ar_done && (r_sel == 1'(i)) && m_arready;
     assign s_rid[i]     = m_rid;
     assign s_rdata[i]   = m_rdata;
     assign s_rresp[i]   = m_rresp;
@@ -138,10 +139,11 @@ module o6_axi_arb2 #(
   end
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
-      r_lock <= 1'b0; r_own <= 1'b0; r_last <= 1'b0;
+      r_lock <= 1'b0; r_own <= 1'b0; r_last <= 1'b0; r_ar_done <= 1'b0;
     end else begin
-      if (m_arvalid && m_arready)          begin r_lock <= 1'b1; r_own <= r_sel; r_last <= r_sel; end
-      if (m_rvalid && m_rready && m_rlast) r_lock <= 1'b0;
+      if (m_arvalid)                       begin r_lock <= 1'b1; r_own <= r_sel; r_last <= r_sel; end
+      if (m_arvalid && m_arready)          r_ar_done <= 1'b1;
+      if (m_rvalid && m_rready && m_rlast) begin r_lock <= 1'b0; r_ar_done <= 1'b0; end
     end
   end
 endmodule
