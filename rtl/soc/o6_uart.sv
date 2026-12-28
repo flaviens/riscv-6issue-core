@@ -97,8 +97,9 @@ module o6_uart (
       end
 
       // ---- 发送：每位 16 个子拍
+      //   只取本拍之前就在 FIFO 里的字符 (tx_n)：本拍写进来的 (txn) 下一拍才读得到
       if (!tbusy) begin
-        if (txn != 0) begin
+        if (tx_n != 0 && txn != 0) begin
           tsh <= {1'b1, txq[tx_h], 1'b0};
           tx_h <= tx_h + 1'b1; txn = txn - 1'b1;
           tbusy <= 1'b1; tbit <= '0; tsub <= '0; tdiv <= '0;
