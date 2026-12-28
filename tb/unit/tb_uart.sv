@@ -5,7 +5,8 @@
 //   T1 发送：随机选择写 THR 的时机 (LSR.TEMT 后 / LSR.THRE 后 / 连续写多个)，写之间随机停顿；
 //      tx 上的字符必须与写入的相同，不多不少
 //   T2 接收：rx 上连续发带序号的字符，随机停顿；读出的必须按序，不丢不重
-//   每项用分频 1、2、3、27 各跑一遍
+//   T3 清接收 FIFO (FCR[1])：写 FCR 的时刻逐拍扫过一个字符，之后收到的字符仍要读对
+//   每项用分频 1、2、3、27 各跑一遍 (T3 只用 1)
 //   +chars=N (T1、T2 每个分频 N 个字符，分频 27 为 N/10；默认 300)  +ntb_random_seed=S
 //==============================================================================
 `default_nettype none
@@ -21,7 +22,7 @@ module tb_uart;
   o6_uart dut (.clk_i(clk), .rst_ni(rst_n), .req_i(req), .we_i(we), .addr_i(addr), .wdata_i(wdata), .wmask_i(wmask),
                .ack_o(ack), .rdata_o(rdata), .irq_o(irq), .rx_i(rx), .tx_o(tx));
 
-  localparam logic [2:0] RBR = 0, THR = 0, DLL = 0, DLM = 1, LCR = 3, LSR = 5;
+  localparam logic [2:0] RBR = 0, THR = 0, DLL = 0, DLM = 1, FCR = 2, LCR = 3, LSR = 5;
   int div = 1, nchars = 300, errs = 0;
   int divs [4] = '{1, 2, 3, 27};
 
@@ -78,7 +79,7 @@ module tb_uart;
   function automatic int nch(input int d); return d > 3 ? nchars / 10 : nchars; endfunction
 
   initial begin
-    logic [7:0] c;
+    logic [7:0] c, s;
     int n, e0, nrx;
     void'($value$plusargs("chars=%d", nchars));
 
@@ -114,6 +115,27 @@ module tb_uart;
       join
     end
     $display("T2：接收 %0d 个字符，错误 %0d", nrx, errs - e0);
+
+    // T3：第 k 拍清接收 FIFO。正在收的字符可留可丢，之后的 3 个必须读对
+    e0 = errs;
+    for (int k = 0; k < 170; k++) begin
+      setup(1);
+      for (int i = 0; i < 3; i++) begin send(8'h61 + 8'(i)); get(c); end
+      fork
+        send(8'h7A);
+        begin repeat (k) @(negedge clk); wr(FCR, 8'h03); end
+      join
+      repeat (20) @(negedge clk);
+      rd(LSR, s);
+      while (s[0]) begin rd(RBR, c); rd(LSR, s); end
+      for (int i = 0; i < 3; i++) begin
+        send(8'h41 + 8'(i)); get(c);
+        if (c != 8'h41 + 8'(i)) begin
+          errs++; if (errs - e0 < 10) $display("错误：第 %0d 拍清接收 FIFO 后，发 %h 读出 %h", k, 8'h41 + 8'(i), c);
+        end
+      end
+    end
+    $display("T3：清接收 FIFO 170 次，错误 %0d", errs - e0);
 
     if (errs == 0) $display("=== UNIT PASS ===");
     else           $display("=== UNIT FAIL ===  错误 %0d", errs);

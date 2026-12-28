@@ -84,7 +84,7 @@ module o6_uart (
                 else begin r = ier; if (we_i) ier <= wbyte & 8'h0F; end
           3'd2: begin
                   r = iir;
-                  if (we_i && wbyte[1]) begin rx_h <= '0; rx_t <= '0; rxn = '0; end
+                  if (we_i && wbyte[1]) begin rx_h <= rx_t; rxn = '0; end      // 不动 rx_t：同一拍可能正好收完一个字符
                   if (we_i && wbyte[2]) begin tx_h <= tx_h; tx_t <= tx_h; txn = '0; end
                 end
           3'd3: begin r = lcr; if (we_i) lcr <= wbyte; end
